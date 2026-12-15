@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -455,10 +456,10 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun HomeScreen() {
-        var showSendConfirm by mutableStateOf(false)
-        var showImport by mutableStateOf(false)
-        var importText by mutableStateOf("")
-        var presetName by mutableStateOf("")
+        var showSendConfirm by remember { mutableStateOf(false) }
+        var showImport by remember { mutableStateOf(false) }
+        var importText by remember { mutableStateOf("") }
+        var presetName by remember { mutableStateOf("") }
 
         Column(
             modifier = Modifier
