@@ -33,5 +33,7 @@ gradle.buildFinished {
             appendLine("```")
         }
         java.io.File(summaryPath).appendText(text)
+        val flat = text.replace("%", "%25").replace("\n", "%0A").replace("\r", "%0D")
+        println("::error title=BuildFailure::$flat")
     }
 }
