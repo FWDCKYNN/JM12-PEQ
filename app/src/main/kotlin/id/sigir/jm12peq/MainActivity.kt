@@ -373,7 +373,7 @@ class MainActivity : ComponentActivity() {
         val matches = after.eqOn == target.eqOn &&
             after.globalGainStep == target.globalGainStep &&
             after.bands.zip(target.bands).all { (a, b) ->
-                a.type == b.type && a.freqHz == b.freqHz &&
+                a.type == b.type && kotlin.math.abs(a.freqHz - b.freqHz) <= 2 &&
                     kotlin.math.abs(a.gainDb - if (b.enabled) b.gainDb else 0.0) < 0.05 &&
                     kotlin.math.abs(a.q - b.q) < 0.005
             }
@@ -427,7 +427,7 @@ class MainActivity : ComponentActivity() {
         val result = mutableListOf<Band>()
         var skipped = 0
         for (match in regex.findAll(text)) {
-            val (_, typeText, fc, gain, q) = match.destructured
+            val (onOff, typeText, fc, gain, q) = match.destructured
             val type = when (typeText.uppercase()) {
                 "PK" -> FilterType.PEAK
                 "LS", "LSQ" -> FilterType.LOW_SHELF
@@ -440,9 +440,10 @@ class MainActivity : ComponentActivity() {
             }
             val band = Band(
                 type = type,
-                freqHz = fc.toDouble().roundToInt(),
+                freqHz = (fc.toDouble() / 2).roundToInt() * 2,
                 gainDb = gain.toDouble(),
                 q = q.toDouble(),
+                enabled = onOff.equals("ON", ignoreCase = true),
             )
             if (KtProtocol.validate(band) != null) skipped++ else result.add(band)
         }
@@ -681,7 +682,7 @@ class MainActivity : ComponentActivity() {
                 Slider(
                     value = ln(band.freqHz.toDouble()).toFloat(),
                     onValueChange = {
-                        val hz = exp(it.toDouble()).roundToInt().coerceIn(20, 20000)
+                        val hz = (exp(it.toDouble()) / 2).roundToInt().coerceIn(10, 10000) * 2
                         onChange(band.copy(freqHz = hz))
                     },
                     valueRange = logMin.toFloat()..logMax.toFloat(),
