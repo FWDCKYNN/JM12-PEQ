@@ -160,7 +160,8 @@ class MainActivity : ComponentActivity() {
         }
         if (!usbManager.hasPermission(device)) {
             val intent = PendingIntent.getBroadcast(
-                this, 0, Intent(ACTION_USB_PERMISSION),
+                this, 0,
+                Intent(ACTION_USB_PERMISSION).setPackage(packageName),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE,
             )
             usbManager.requestPermission(device, intent)
@@ -526,16 +527,15 @@ class MainActivity : ComponentActivity() {
                     enabled = !busy,
                 ) { Text("Pulihkan cadangan") }
             }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = presetName,
                     onValueChange = { presetName = it },
                     label = { Text("Nama preset") },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {
                     if (presetName.isBlank()) {
                         status = "Isi nama preset dulu."
@@ -570,6 +570,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }) { Text("Muat preset") }
+                }
             }
 
             Text("Log", style = MaterialTheme.typography.titleMedium)
