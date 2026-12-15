@@ -6,12 +6,12 @@ plugins {
 
 android {
     namespace = "id.sigir.jm12peq"
-    compileSdk = 36
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "id.sigir.jm12peq"
         minSdk = 28
-        targetSdk = 36
+        targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
     }
