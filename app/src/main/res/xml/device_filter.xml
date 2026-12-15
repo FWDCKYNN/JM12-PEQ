@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- JCally JM12: VID 0x31B2 = 12722, PID 0x0111 = 273 -->
+    <usb-device vendor-id="12722" product-id="273" />
+</resources>
