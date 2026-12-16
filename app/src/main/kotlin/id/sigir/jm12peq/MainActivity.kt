@@ -309,13 +309,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun writeAll(target: DacSnapshot): String? {
-        // Saklar EQ
-        val eqReply = transact(KtProtocol.eqSwitchPacket(target.eqOn))
-            ?: return "Tidak ada respons saat menulis saklar EQ."
-        val eqAck = KtProtocol.parseReply(eqReply, KtProtocol.REG_EQ_SWITCH, write = true)
-            ?: return "Respons saklar EQ tidak cocok."
-        if ((eqAck[0].toInt() and 0xFF) != 3) return "Saklar EQ tidak diakui DAC."
+    private fun writeAll(target: DacSnapshot, before: DacSnapshot): String? {
+        // Saklar EQ: hanya ditulis bila berubah (alur terbukti Contour).
+        if (target.eqOn != before.eqOn) {
+            val eqReply = transact(KtProtocol.eqSwitchPacket(target.eqOn))
+                ?: return "Tidak ada respons saat menulis saklar EQ."
+            val eqAck = KtProtocol.parseReply(eqReply, KtProtocol.REG_EQ_SWITCH, write = true)
+                ?: return "Respons saklar EQ tidak cocok."
+            if ((eqAck[0].toInt() and 0xFF) != 3) return "Saklar EQ tidak diakui DAC."
+        }
         // Band
         for (i in 0 until KtProtocol.BAND_COUNT) {
             val packets = KtProtocol.encodeBand(i, target.bands[i], reservedBytes.getOrElse(i) { 0 })
@@ -328,12 +330,15 @@ class MainActivity : ComponentActivity() {
                 if ((ack[0].toInt() and 0xFF) != 3) return "Band ${i + 1} tidak diakui DAC."
             }
         }
-        // Global gain
-        val gainReply = transact(KtProtocol.globalGainPacket(target.globalGainStep))
-            ?: return "Tidak ada respons saat menulis global gain."
-        val gainAck = KtProtocol.parseReply(gainReply, KtProtocol.REG_GLOBAL_GAIN, write = true)
-            ?: return "Respons global gain tidak cocok."
-        if ((gainAck[0].toInt() and 0xFF) != 3) return "Global gain tidak diakui DAC."
+        // Global gain: hanya ditulis bila berubah, supaya kiriman PEQ biasa
+        // persis alur terbukti (band + SAVE) tanpa register ekstra.
+        if (target.globalGainStep != before.globalGainStep) {
+            val gainReply = transact(KtProtocol.globalGainPacket(target.globalGainStep))
+                ?: return "Tidak ada respons saat menulis global gain."
+            val gainAck = KtProtocol.parseReply(gainReply, KtProtocol.REG_GLOBAL_GAIN, write = true)
+                ?: return "Respons global gain tidak cocok."
+            if ((gainAck[0].toInt() and 0xFF) != 3) return "Global gain tidak diakui DAC."
+        }
         return null
     }
 
@@ -345,30 +350,30 @@ class MainActivity : ComponentActivity() {
         // Baca dulu sebelum menulis, sekaligus cadangan segar di log.
         val before = readSnapshot() ?: return@runBusy "Gagal membaca DAC sebelum menulis. Dibatalkan."
         applySnapshotToUi(before)
-        writeAll(target)?.let { return@runBusy "$it Penulisan dihentikan." }
+        writeAll(target, before)?.let { return@runBusy "$it Penulisan dihentikan." }
         transact(KtProtocol.savePacket(), expectReply = false)
         log("SAVE terkirim, menunggu DAC kembali...")
         closeConnection()
-        // DAC lepas dari USB sekitar 0,8 detik setelah SAVE.
-        val deadline = System.currentTimeMillis() + 8000
-        var reconnected = false
-        while (System.currentTimeMillis() < deadline) {
-            Thread.sleep(300)
-            val device = findDevice()
-            if (device != null && usbManager.hasPermission(device)) {
-                reconnected = true
-                break
+        // DAC lepas dari USB sekitar 0,8 detik setelah SAVE, dan kadang
+        // muncul lagi di bus sebelum siap menjawab. Coba baca berulang
+        // sampai 10 detik, jangan langsung menyerah pada bacaan pertama.
+        val deadline = System.currentTimeMillis() + 10000
+        var after: DacSnapshot? = null
+        while (System.currentTimeMillis() < deadline && after == null) {
+            Thread.sleep(500)
+            val device = findDevice() ?: continue
+            if (!usbManager.hasPermission(device)) continue
+            if (openConnection() != null) {
+                closeConnection()
+                continue
             }
+            after = readSnapshot()
+            if (after == null) closeConnection()
         }
-        if (!reconnected) {
-            return@runBusy "$label terkirim dan SAVE dilakukan, tapi DAC belum kembali. " +
+        if (after == null) {
+            return@runBusy "$label terkirim dan SAVE dilakukan, tapi DAC belum bisa dibaca lagi. " +
                 "Cabut-colok DAC, lalu tekan Baca dari DAC untuk verifikasi."
         }
-        openConnection()?.let {
-            return@runBusy "$label tersimpan, tapi verifikasi gagal dibuka: $it"
-        }
-        val after = readSnapshot()
-            ?: return@runBusy "$label tersimpan, tapi bacaan verifikasi gagal. Tekan Baca dari DAC."
         applySnapshotToUi(after)
         val matches = after.eqOn == target.eqOn &&
             after.globalGainStep == target.globalGainStep &&
@@ -693,7 +698,9 @@ class MainActivity : ComponentActivity() {
                     value = band.gainDb.toFloat(),
                     onValueChange = {
                         val g = (it * 10).roundToInt() / 10.0
-                        onChange(band.copy(gainDb = g))
+                        // Geser gain = band mau dipakai. Tanpa ini band mati
+                        // (gain awal 0 dari DAC) terkirim tetap 0 dB.
+                        onChange(band.copy(gainDb = g, enabled = band.enabled || g != 0.0))
                     },
                     valueRange = gainRange,
                 )
