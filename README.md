@@ -33,3 +33,13 @@ Protokol register KT Micro dipelajari dari proyek open-source
 [devicePEQ](https://github.com/jeromeof/devicePEQ) (0BSD), dan
 [ja11-config](https://github.com/Ircama/ja11-config) (EUPL-1.2).
 Project ini tidak berafiliasi dengan JCally, FiiO, atau KTMicro.
+
+## Lisensi
+
+Copyright (C) 2026 Sigit (FWDCKYNN)
+
+Project ini dilisensikan di bawah GNU General Public License v3.0.
+Lihat file [LICENSE](LICENSE) untuk teks lengkapnya. Siapa pun boleh
+memakai, mempelajari, dan mengembangkan kode ini, dengan syarat
+versi ubahan yang dibagikan tetap membuka kode sumbernya di bawah
+lisensi yang sama dan kredit pembuat aslinya tetap dicantumkan.
