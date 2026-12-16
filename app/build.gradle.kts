@@ -1,3 +1,5 @@
+import java.util.Base64
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -52,7 +54,7 @@ val generateLauncherIcon by tasks.registering {
         )
     })
     doLast {
-        val bytes = java.util.Base64.getMimeDecoder().decode(b64.readText())
+        val bytes = Base64.getMimeDecoder().decode(b64.readText())
         densities.forEach { d ->
             val dir = file("src/main/res/mipmap-$d").apply { mkdirs() }
             dir.resolve("ic_launcher.png").writeBytes(bytes)
