@@ -448,9 +448,9 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    private fun parseAutoEq(text: String): Pair<List<Band>, Int> {
+    private fun parseAutoEq(text: String): Triple<List<Band>, Int, Int?> {
         val regex = Regex(
-            """Filter\s+\d+:\s+(ON|OFF)\s+(PK|LS|HS|LSQ|HSQ|LP|HP)\s+Fc\s+([\d.]+)\s*Hz\s+Gain\s+([-\d.]+)\s*dB\s+Q\s+([-\d.]+)""",
+            """Filter\s+\d+:\s+(ON|OFF)\s+(PK|LS|HS|LSQ|HSQ|LSC|HSC|LP|HP)\s+Fc\s+([\d.]+)\s*Hz\s+Gain\s+([-\d.]+)\s*dB\s+Q\s+([-\d.]+)""",
             RegexOption.IGNORE_CASE,
         )
         val result = mutableListOf<Band>()
@@ -459,8 +459,8 @@ class MainActivity : ComponentActivity() {
             val (onOff, typeText, fc, gain, q) = match.destructured
             val type = when (typeText.uppercase()) {
                 "PK" -> FilterType.PEAK
-                "LS", "LSQ" -> FilterType.LOW_SHELF
-                "HS", "HSQ" -> FilterType.HIGH_SHELF
+                "LS", "LSQ", "LSC" -> FilterType.LOW_SHELF
+                "HS", "HSQ", "HSC" -> FilterType.HIGH_SHELF
                 else -> null
             }
             if (type == null || result.size >= KtProtocol.BAND_COUNT) {
@@ -479,7 +479,15 @@ class MainActivity : ComponentActivity() {
         while (result.size < KtProtocol.BAND_COUNT) {
             result.add(Band(freqHz = 1000, gainDb = 0.0, enabled = false))
         }
-        return result to skipped
+        // Baris "Preamp: -5.5 dB" (Squiglink/AutoEq) -> langkah global gain
+        // terdekat. Preamp positif tidak dipakai (risiko clipping).
+        val preampDb = Regex(
+            """Preamp:\s*([-\d.]+)\s*dB""", RegexOption.IGNORE_CASE,
+        ).find(text)?.groupValues?.get(1)?.toDoubleOrNull()
+        val preampStep = preampDb?.takeIf { it <= 0.0 }?.let {
+            ((it.coerceIn(-18.0, 3.0) / 1.5).roundToInt() + 13).coerceIn(1, 15)
+        }
+        return Triple(result, skipped, preampStep)
     }
 
     // ---------- UI Tahap 2 (playful) ----------
@@ -673,10 +681,13 @@ class MainActivity : ComponentActivity() {
                     else json.getJSONObject(json.keys().next())
                     applyToEditor(snapshotFromJson(snapshotJson), "Preset dari file dimuat ke editor. Belum dikirim ke DAC.")
                 } else {
-                    val (parsed, skipped) = parseAutoEq(text)
+                    val (parsed, skipped, preampStep) = parseAutoEq(text)
                     bands.clear()
                     bands.addAll(parsed)
-                    status = "File AutoEq dimuat ke editor. $skipped band dilewati. Belum dikirim ke DAC."
+                    if (preampStep != null) globalGainStep = preampStep
+                    status = "File dimuat ke editor. $skipped band dilewati." +
+                        (if (preampStep != null) " Preamp ikut diatur." else "") +
+                        " Belum dikirim ke DAC."
                 }
             }.onFailure { status = "Gagal impor file: ${it.message}" }
         }
@@ -1005,9 +1016,10 @@ class MainActivity : ComponentActivity() {
                 confirmButton = {
                     TextButton(onClick = {
                         showImportText = false
-                        val (parsed, skipped) = parseAutoEq(importText)
+                        val (parsed, skipped, preampStep) = parseAutoEq(importText)
                         bands.clear()
                         bands.addAll(parsed)
+                        if (preampStep != null) globalGainStep = preampStep
                         status = "Import selesai ke editor. $skipped band dilewati " +
                             "(di luar batas atau lebih dari 5). Belum dikirim ke DAC."
                     }) { Text("Import") }
