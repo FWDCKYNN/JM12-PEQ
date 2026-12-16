@@ -16,27 +16,42 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -45,7 +60,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import id.sigir.jm12peq.protocol.KtProtocol
@@ -79,7 +103,7 @@ class MainActivity : ComponentActivity() {
     private var epIn: UsbEndpoint? = null
     private var epOut: UsbEndpoint? = null
 
-    private var status by mutableStateOf("Colok JM12, lalu tekan Baca dari DAC.")
+    private var status by mutableStateOf("Colok JM12, lalu tekan Muat setting DAC.")
     private var busy by mutableStateOf(false)
     private var eqOn by mutableStateOf(true)
     private var globalGainStep by mutableStateOf(9)
@@ -458,166 +482,517 @@ class MainActivity : ComponentActivity() {
         return result to skipped
     }
 
-    // ---------- UI sederhana (Tahap 1) ----------
+    // ---------- UI Tahap 2 (playful) ----------
+
+    private val bandColors = listOf(
+        Color(0xFF7C4DFF), Color(0xFF2979FF), Color(0xFF00B248),
+        Color(0xFFFF9100), Color(0xFFF500A5),
+    )
+
+    private fun parseNumber(text: String): Double? =
+        text.trim().replace(',', '.').toDoubleOrNull()
+
+    private fun fmt(value: Double, digits: Int = 1): String =
+        "%+.${digits}f".format(value).replace('.', ',')
+
+    /** Respons gabungan aproksimasi (Gaussian/sigmoid di sumbu log) untuk kurva. */
+    private fun responseDb(freqHz: Double): Double {
+        var db = 0.0
+        for (band in bands) {
+            if (!band.enabled || band.gainDb == 0.0) continue
+            val x = ln(freqHz / band.freqHz) / ln(2.0)
+            db += when (band.type) {
+                FilterType.PEAK -> band.gainDb * exp(-x * x * band.q * band.q)
+                FilterType.LOW_SHELF -> band.gainDb / (1.0 + exp(2.2 * x))
+                FilterType.HIGH_SHELF -> band.gainDb / (1.0 + exp(-2.2 * x))
+            }
+        }
+        return db
+    }
+
+    @Composable
+    private fun EqCurve(selected: Int) {
+        val color = bandColors[selected]
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(150.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(Color.White)
+                .border(1.dp, Color(0xFFE3EAE5), RoundedCornerShape(20.dp)),
+        ) {
+            val w = size.width
+            val h = size.height
+            // Garis grid horizontal tiap 6 dB, vertikal per dekade.
+            for (db in listOf(-12, -6, 0, 6, 12)) {
+                val y = h / 2 - (db / 14f) * (h / 2)
+                drawLine(
+                    if (db == 0) Color(0xFFBDBDBD) else Color(0xFFE8E8E8),
+                    Offset(0f, y), Offset(w, y), strokeWidth = 1f,
+                )
+            }
+            for (f in listOf(100.0, 1000.0, 10000.0)) {
+                val x = (ln(f / 20.0) / ln(1000.0) * w).toFloat()
+                drawLine(Color(0xFFE8E8E8), Offset(x, 0f), Offset(x, h), strokeWidth = 1f)
+            }
+            fun yFor(db: Double): Float =
+                (h / 2 - (db.coerceIn(-14.0, 14.0) / 14.0) * (h / 2)).toFloat()
+            val path = Path()
+            val steps = 120
+            for (i in 0..steps) {
+                val freq = 20.0 * exp(ln(1000.0) * i / steps)
+                val x = w * i / steps
+                val y = yFor(responseDb(freq))
+                if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            val fill = Path().apply {
+                addPath(path); lineTo(w, h); lineTo(0f, h); close()
+            }
+            drawPath(fill, color.copy(alpha = 0.15f))
+            drawPath(path, color, style = Stroke(width = 5f, cap = StrokeCap.Round))
+            bands.forEachIndexed { index, band ->
+                val x = (ln(band.freqHz / 20.0) / ln(1000.0) * w).toFloat()
+                val y = yFor(responseDb(band.freqHz.toDouble()))
+                drawCircle(Color.White, radius = if (index == selected) 13f else 9f, center = Offset(x, y))
+                drawCircle(bandColors[index], radius = if (index == selected) 10f else 6.5f, center = Offset(x, y))
+            }
+        }
+    }
+
+    /** Tombol pill warna-warni dengan animasi tekan (mengecil sebentar). */
+    @Composable
+    private fun PlayfulButton(
+        text: String,
+        color: Color,
+        modifier: Modifier = Modifier,
+        enabled: Boolean = true,
+        textColor: Color = Color.White,
+        onClick: () -> Unit,
+    ) {
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
+        val scale by animateFloatAsState(
+            targetValue = if (pressed) 0.93f else 1f,
+            animationSpec = tween(120),
+            label = "pressScale",
+        )
+        Box(
+            modifier = modifier
+                .graphicsLayer { scaleX = scale; scaleY = scale }
+                .clip(RoundedCornerShape(50))
+                .background(if (enabled) color else color.copy(alpha = 0.4f))
+                .clickable(interactionSource = interaction, indication = null, enabled = enabled) { onClick() }
+                .padding(horizontal = 16.dp, vertical = 13.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(text, color = textColor, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        }
+    }
+
+    /** Kolom angka yang bisa diketik; koma atau titik sama-sama diterima. */
+    @Composable
+    private fun NumberField(
+        label: String,
+        valueText: String,
+        onParsed: (Double) -> Unit,
+        onDark: Boolean = false,
+        modifier: Modifier = Modifier,
+    ) {
+        var text by remember(valueText) { mutableStateOf(valueText) }
+        OutlinedTextField(
+            value = text,
+            onValueChange = { input ->
+                text = input
+                parseNumber(input)?.let(onParsed)
+            },
+            label = { Text(label, fontSize = 11.sp) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = modifier.width(118.dp),
+            colors = if (onDark) {
+                TextFieldDefaults.colors(
+                    focusedContainerColor = Color.White.copy(alpha = 0.18f),
+                    unfocusedContainerColor = Color.White.copy(alpha = 0.12f),
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedLabelColor = Color.White,
+                    unfocusedLabelColor = Color.White.copy(alpha = 0.85f),
+                    cursorColor = Color.White,
+                    focusedIndicatorColor = Color.White,
+                    unfocusedIndicatorColor = Color.White.copy(alpha = 0.5f),
+                )
+            } else {
+                TextFieldDefaults.colors()
+            },
+        )
+    }
 
     @Composable
     private fun HomeScreen() {
-        var showSendConfirm by remember { mutableStateOf(false) }
-        var showImport by remember { mutableStateOf(false) }
-        var importText by remember { mutableStateOf("") }
+        var selected by remember { mutableStateOf(0) }
+        var showSaveChoice by remember { mutableStateOf(false) }
+        var showPresetName by remember { mutableStateOf(false) }
+        var showPresetList by remember { mutableStateOf(false) }
+        var showAutoEq by remember { mutableStateOf(false) }
+        var showImportText by remember { mutableStateOf(false) }
+        var showLog by remember { mutableStateOf(false) }
         var presetName by remember { mutableStateOf("") }
+        var importText by remember { mutableStateOf("") }
+
+        fun applyToEditor(snapshot: DacSnapshot, message: String) {
+            eqOn = snapshot.eqOn
+            globalGainStep = snapshot.globalGainStep.coerceIn(1, 15)
+            bands.clear()
+            bands.addAll(snapshot.bands.take(KtProtocol.BAND_COUNT))
+            while (bands.size < KtProtocol.BAND_COUNT) {
+                bands.add(Band(freqHz = 1000, gainDb = 0.0, enabled = false))
+            }
+            status = message
+        }
+
+        fun savePreset(name: String) {
+            val file = File(filesDir, "presets.json")
+            val all = if (file.exists()) JSONObject(file.readText()) else JSONObject()
+            all.put(name, snapshotToJson(DacSnapshot(eqOn, bands.toList(), globalGainStep, reservedBytes)))
+            file.writeText(all.toString())
+            status = "Preset \"$name\" tersimpan di HP. Belum dikirim ke DAC."
+        }
+
+        // Impor preset dari folder: file teks AutoEq atau JSON preset.
+        val importLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument(),
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            runCatching {
+                val text = contentResolver.openInputStream(uri)?.bufferedReader()?.readText()
+                    ?: error("File kosong")
+                val trimmed = text.trim()
+                if (trimmed.startsWith("{")) {
+                    val json = JSONObject(trimmed)
+                    val snapshotJson = if (json.has("bands")) json
+                    else json.getJSONObject(json.keys().next())
+                    applyToEditor(snapshotFromJson(snapshotJson), "Preset dari file dimuat ke editor. Belum dikirim ke DAC.")
+                } else {
+                    val (parsed, skipped) = parseAutoEq(text)
+                    bands.clear()
+                    bands.addAll(parsed)
+                    status = "File AutoEq dimuat ke editor. $skipped band dilewati. Belum dikirim ke DAC."
+                }
+            }.onFailure { status = "Gagal impor file: ${it.message}" }
+        }
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .background(Color(0xFFF7F8F7))
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("JM12 PEQ", style = MaterialTheme.typography.headlineMedium)
-            Text(status)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { actionRead() }, enabled = !busy) { Text("Baca dari DAC") }
-                Button(onClick = { showSendConfirm = true }, enabled = !busy) {
-                    Text("Kirim + Simpan permanen")
-                }
-            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("EQ aktif")
-                Switch(checked = eqOn, onCheckedChange = { eqOn = it })
+                Text("JM12 PEQ", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.ExtraBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("EQ aktif", fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.width(6.dp))
+                    Switch(checked = eqOn, onCheckedChange = { eqOn = it })
+                }
             }
-            Column {
-                Text(
-                    "Global gain: langkah $globalGainStep " +
-                        "(${KtProtocol.globalGainDb(globalGainStep)} dB)"
-                )
-                Slider(
-                    value = globalGainStep.toFloat(),
-                    onValueChange = { globalGainStep = it.roundToInt() },
-                    valueRange = 1f..15f,
-                    steps = 13,
-                )
+            Text(status, fontSize = 14.sp)
+
+            EqCurve(selected)
+
+            // Pilihan band, bisa digeser horizontal.
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                bands.forEachIndexed { index, _ ->
+                    val color = bandColors[index]
+                    val isSelected = index == selected
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (isSelected) color else Color.White)
+                            .border(2.dp, color, RoundedCornerShape(50))
+                            .clickable { selected = index }
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                    ) {
+                        Text(
+                            "Band EQ ${index + 1}",
+                            color = if (isSelected) Color.White else color,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                        )
+                    }
+                }
             }
 
-            bands.forEachIndexed { index, band ->
-                BandEditor(index, band) { updated -> bands[index] = updated }
+            BandEditor(selected, bands[selected]) { updated -> bands[selected] = updated }
+
+            // Preamp di bawah kartu band.
+            val preampDb = KtProtocol.globalGainDb(globalGainStep)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color.White)
+                    .border(1.dp, Color(0xFFE3EAE5), RoundedCornerShape(22.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Preamp", fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                    NumberField(
+                        label = "Preamp dB",
+                        valueText = fmt(preampDb),
+                        onParsed = { db ->
+                            globalGainStep = ((db.coerceIn(-18.0, 3.0) / 1.5).roundToInt() + 13)
+                                .coerceIn(1, 15)
+                        },
+                    )
+                }
+                Slider(
+                    value = preampDb.toFloat(),
+                    onValueChange = { db ->
+                        // UI melangkah 0,5 dB, chip DAC 1,5 dB: bulatkan ke langkah chip.
+                        val snapped = (db * 2).roundToInt() / 2.0
+                        globalGainStep = ((snapped / 1.5).roundToInt() + 13).coerceIn(1, 15)
+                    },
+                    valueRange = -18f..3f,
+                    steps = 41,
+                )
+                Text(
+                    "Nilai aktual ${fmt(preampDb)} dB (langkah $globalGainStep). " +
+                        "Chip DAC melangkah 1,5 dB, nilai dibulatkan ke langkah terdekat.",
+                    fontSize = 12.sp,
+                    color = Color(0xFF5A6B60),
+                )
             }
 
             val maxBoost = bands.filter { it.enabled }.maxOfOrNull { it.gainDb } ?: 0.0
-            if (maxBoost + KtProtocol.globalGainDb(globalGainStep) > 0) {
+            if (maxBoost + preampDb > 0) {
                 Text(
-                    "Peringatan: boost terbesar +${maxBoost} dB dengan global gain " +
-                        "${KtProtocol.globalGainDb(globalGainStep)} dB bisa clipping. " +
-                        "Turunkan global gain.",
+                    "Peringatan: boost terbesar ${fmt(maxBoost)} dB dengan preamp " +
+                        "${fmt(preampDb)} dB bisa clipping. Turunkan preamp.",
                     color = MaterialTheme.colorScheme.error,
                 )
             }
 
+            PlayfulButton(
+                text = if (busy) "Memproses..." else "Save",
+                color = Color(0xFF111111),
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) { showSaveChoice = true }
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { showImport = true }, enabled = !busy) {
-                    Text("Import AutoEq")
+                PlayfulButton("Muat setting DAC", Color(0xFF00B248), Modifier.weight(1f), enabled = !busy) {
+                    actionRead()
                 }
-                OutlinedButton(
-                    onClick = {
-                        val file = File(filesDir, "backup.json")
-                        if (!file.exists()) {
-                            status = "Belum ada cadangan. Baca dari DAC dulu."
-                        } else {
-                            val backup = snapshotFromJson(JSONObject(file.readText()))
-                            actionSend(backup, "Cadangan awal")
-                        }
-                    },
-                    enabled = !busy,
-                ) { Text("Pulihkan cadangan") }
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = presetName,
-                    onValueChange = { presetName = it },
-                    label = { Text("Nama preset") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = {
-                    if (presetName.isBlank()) {
-                        status = "Isi nama preset dulu."
-                    } else {
-                        val file = File(filesDir, "presets.json")
-                        val all = if (file.exists()) JSONObject(file.readText()) else JSONObject()
-                        all.put(
-                            presetName,
-                            snapshotToJson(DacSnapshot(eqOn, bands.toList(), globalGainStep, reservedBytes)),
-                        )
-                        file.writeText(all.toString())
-                        status = "Preset \"$presetName\" tersimpan di HP."
-                    }
-                }) { Text("Simpan preset") }
-                OutlinedButton(onClick = {
-                    val file = File(filesDir, "presets.json")
-                    if (!file.exists()) {
-                        status = "Belum ada preset."
-                    } else {
-                        val all = JSONObject(file.readText())
-                        val names = all.keys().asSequence().toList()
-                        val name = if (presetName.isNotBlank()) presetName else names.firstOrNull()
-                        if (name == null || !all.has(name)) {
-                            status = "Preset tidak ditemukan. Tersedia: ${names.joinToString()}"
-                        } else {
-                            val preset = snapshotFromJson(all.getJSONObject(name))
-                            eqOn = preset.eqOn
-                            globalGainStep = preset.globalGainStep
-                            bands.clear()
-                            bands.addAll(preset.bands)
-                            status = "Preset \"$name\" dimuat ke editor. Belum dikirim ke DAC."
-                        }
-                    }
-                }) { Text("Muat preset") }
+                PlayfulButton("Preset", Color(0xFF2979FF), Modifier.weight(1f), enabled = !busy) {
+                    showPresetList = true
+                }
+                PlayfulButton("AutoEq", Color(0xFFF500A5), Modifier.weight(1f), enabled = !busy) {
+                    showAutoEq = true
                 }
             }
 
-            Text("Log", style = MaterialTheme.typography.titleMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = {
+                    val file = File(filesDir, "backup.json")
+                    if (!file.exists()) {
+                        status = "Belum ada cadangan. Muat setting DAC dulu."
+                    } else {
+                        actionSend(snapshotFromJson(JSONObject(file.readText())), "Cadangan awal")
+                    }
+                }, enabled = !busy) { Text("Pulihkan cadangan") }
+                TextButton(onClick = { showLog = true }) { Text("Lihat log") }
+            }
             Text(
-                logLines.joinToString("\n"),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp,
-                modifier = Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()),
+                "Slider dan angka di sini baru editor. Suara berubah setelah Save ke chip DAC.",
+                fontSize = 12.sp,
+                color = Color(0xFF5A6B60),
             )
         }
 
-        if (showSendConfirm) {
+        if (showSaveChoice) {
             AlertDialog(
-                onDismissRequest = { showSendConfirm = false },
-                title = { Text("Kirim ke DAC?") },
+                onDismissRequest = { showSaveChoice = false },
+                title = { Text("Mau disimpan ke mana?") },
                 text = {
-                    Text(
-                        "Settingan editor akan ditulis ke JM12 dan disimpan permanen. " +
-                            "DAC akan lepas dari USB sebentar setelah simpan. " +
-                            "Cadangan awal tetap tersimpan di HP."
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        PlayfulButton(
+                            "Simpan ke chip DAC (permanen)", Color(0xFF7C4DFF),
+                            Modifier.fillMaxWidth(), enabled = !busy,
+                        ) {
+                            showSaveChoice = false
+                            actionSend(
+                                DacSnapshot(eqOn, bands.toList(), globalGainStep, reservedBytes),
+                                "Settingan",
+                            )
+                        }
+                        PlayfulButton(
+                            "Simpan sebagai preset EQ saja", Color(0xFF2979FF),
+                            Modifier.fillMaxWidth(), enabled = !busy,
+                        ) {
+                            showSaveChoice = false
+                            showPresetName = true
+                        }
+                        Text(
+                            "Simpan ke chip DAC menulis setting permanen ke JM12; DAC lepas dari USB sebentar. " +
+                                "Preset hanya tersimpan di HP.",
+                            fontSize = 12.sp,
+                        )
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { showSaveChoice = false }) { Text("Batal") }
+                },
+            )
+        }
+
+        if (showPresetName) {
+            AlertDialog(
+                onDismissRequest = { showPresetName = false },
+                title = { Text("Nama preset") },
+                text = {
+                    OutlinedTextField(
+                        value = presetName,
+                        onValueChange = { presetName = it },
+                        label = { Text("Nama preset") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        showSendConfirm = false
-                        actionSend(
-                            DacSnapshot(eqOn, bands.toList(), globalGainStep, reservedBytes),
-                            "Settingan",
-                        )
-                    }) { Text("Kirim") }
+                        if (presetName.isBlank()) {
+                            status = "Isi nama preset dulu."
+                        } else {
+                            savePreset(presetName.trim())
+                            showPresetName = false
+                        }
+                    }) { Text("Simpan preset") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showSendConfirm = false }) { Text("Batal") }
+                    TextButton(onClick = { showPresetName = false }) { Text("Batal") }
                 },
             )
         }
 
-        if (showImport) {
+        if (showPresetList) {
+            val file = File(filesDir, "presets.json")
+            val names = if (file.exists()) {
+                runCatching { JSONObject(file.readText()).keys().asSequence().toList() }
+                    .getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
             AlertDialog(
-                onDismissRequest = { showImport = false },
+                onDismissRequest = { showPresetList = false },
+                title = { Text("Preset") },
+                text = {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (names.isEmpty()) Text("Belum ada preset tersimpan.")
+                        names.forEachIndexed { index, name ->
+                            PlayfulButton(
+                                name, bandColors[index % bandColors.size],
+                                Modifier.fillMaxWidth(),
+                            ) {
+                                val all = JSONObject(File(filesDir, "presets.json").readText())
+                                applyToEditor(
+                                    snapshotFromJson(all.getJSONObject(name)),
+                                    "Preset \"$name\" dimuat ke editor. Belum dikirim ke DAC.",
+                                )
+                                showPresetList = false
+                            }
+                        }
+                        PlayfulButton("Impor preset dari folder...", Color(0xFF111111), Modifier.fillMaxWidth()) {
+                            showPresetList = false
+                            importLauncher.launch(arrayOf("text/*", "application/json", "*/*"))
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { showPresetList = false }) { Text("Tutup") }
+                },
+            )
+        }
+
+        if (showAutoEq) {
+            val targets = listOf(
+                "Harman-ish" to listOf(
+                    Band(FilterType.LOW_SHELF, 60, 2.0, 0.71),
+                    Band(FilterType.PEAK, 150, 1.0, 1.0),
+                    Band(FilterType.PEAK, 1000, 0.5, 1.0),
+                    Band(FilterType.PEAK, 3000, 1.5, 1.0),
+                    Band(FilterType.HIGH_SHELF, 10000, 1.0, 0.71),
+                ),
+                "Bass Boost" to listOf(
+                    Band(FilterType.LOW_SHELF, 60, 4.0, 0.71),
+                    Band(FilterType.PEAK, 150, 2.5, 1.0),
+                    Band(FilterType.PEAK, 1000, 0.0, 1.0),
+                    Band(FilterType.PEAK, 3000, 0.5, 1.0),
+                    Band(FilterType.HIGH_SHELF, 10000, 0.5, 0.71),
+                ),
+                "Vokal Jernih" to listOf(
+                    Band(FilterType.LOW_SHELF, 60, -1.0, 0.71),
+                    Band(FilterType.PEAK, 150, -0.5, 1.0),
+                    Band(FilterType.PEAK, 1000, 1.5, 1.0),
+                    Band(FilterType.PEAK, 3000, 2.5, 1.0),
+                    Band(FilterType.HIGH_SHELF, 10000, 1.0, 0.71),
+                ),
+                "Treble Terang" to listOf(
+                    Band(FilterType.LOW_SHELF, 60, 0.5, 0.71),
+                    Band(FilterType.PEAK, 150, 0.0, 1.0),
+                    Band(FilterType.PEAK, 1000, 0.5, 1.0),
+                    Band(FilterType.PEAK, 3000, 1.5, 1.0),
+                    Band(FilterType.HIGH_SHELF, 8000, 3.0, 0.71),
+                ),
+            )
+            AlertDialog(
+                onDismissRequest = { showAutoEq = false },
+                title = { Text("AutoEq") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Pilih target, hasilnya masuk ke editor. Belum dikirim ke DAC.", fontSize = 12.sp)
+                        targets.forEachIndexed { index, (name, presetBands) ->
+                            PlayfulButton(name, bandColors[index % bandColors.size], Modifier.fillMaxWidth()) {
+                                bands.clear()
+                                bands.addAll(presetBands)
+                                status = "Target AutoEq \"$name\" dimuat ke editor. Belum dikirim ke DAC."
+                                showAutoEq = false
+                            }
+                        }
+                        PlayfulButton("Tempel teks AutoEq sendiri", Color(0xFF111111), Modifier.fillMaxWidth()) {
+                            showAutoEq = false
+                            showImportText = true
+                        }
+                    }
+                },
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { showAutoEq = false }) { Text("Tutup") }
+                },
+            )
+        }
+
+        if (showImportText) {
+            AlertDialog(
+                onDismissRequest = { showImportText = false },
                 title = { Text("Import AutoEq") },
                 text = {
                     OutlinedTextField(
@@ -629,7 +1004,7 @@ class MainActivity : ComponentActivity() {
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        showImport = false
+                        showImportText = false
                         val (parsed, skipped) = parseAutoEq(importText)
                         bands.clear()
                         bands.addAll(parsed)
@@ -638,7 +1013,25 @@ class MainActivity : ComponentActivity() {
                     }) { Text("Import") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showImport = false }) { Text("Batal") }
+                    TextButton(onClick = { showImportText = false }) { Text("Batal") }
+                },
+            )
+        }
+
+        if (showLog) {
+            AlertDialog(
+                onDismissRequest = { showLog = false },
+                title = { Text("Log") },
+                text = {
+                    Text(
+                        logLines.joinToString("\n").ifEmpty { "(log kosong)" },
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 11.sp,
+                        modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { showLog = false }) { Text("Tutup") }
                 },
             )
         }
@@ -646,27 +1039,53 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun BandEditor(index: Int, band: Band, onChange: (Band) -> Unit) {
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+        val color = bandColors[index]
+        val gainLimit = if (band.type == FilterType.PEAK) 12.0 else 6.0
+        val qRange = if (band.type == FilterType.PEAK) 0.2f..10f else 0.7f..1.0f
+        val sliderColors = SliderDefaults.colors(
+            thumbColor = Color.White,
+            activeTrackColor = Color.White,
+            inactiveTrackColor = Color.White.copy(alpha = 0.35f),
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(22.dp))
+                .background(color)
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("Band ${index + 1}", style = MaterialTheme.typography.titleMedium)
-                    Switch(
-                        checked = band.enabled,
-                        onCheckedChange = { onChange(band.copy(enabled = it)) },
+                Column {
+                    Text(
+                        "Band EQ ${index + 1}",
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 18.sp,
+                    )
+                    Text(
+                        "${band.type.label} · ${band.freqHz} Hz · ${fmt(band.gainDb)} dB · Q ${"%.2f".format(band.q).replace('.', ',')}",
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontSize = 12.sp,
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterType.entries.forEach { type ->
-                        FilterChip(
-                            selected = band.type == type,
-                            onClick = {
+                Switch(
+                    checked = band.enabled,
+                    onCheckedChange = { onChange(band.copy(enabled = it)) },
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterType.entries.forEach { type ->
+                    val isSelected = band.type == type
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (isSelected) Color.White else Color.White.copy(alpha = 0.25f))
+                            .clickable {
                                 val adjusted = when (type) {
                                     FilterType.PEAK -> band.copy(type = type)
                                     else -> band.copy(
@@ -676,47 +1095,99 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                                 onChange(adjusted)
-                            },
-                            label = { Text(type.label) },
+                            }
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            type.label,
+                            color = if (isSelected) color else Color.White,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }
-                val logMin = ln(20.0)
-                val logMax = ln(20000.0)
-                Text("Frekuensi: ${band.freqHz} Hz")
-                Slider(
-                    value = ln(band.freqHz.toDouble()).toFloat(),
-                    onValueChange = {
-                        val hz = (exp(it.toDouble()) / 2).roundToInt().coerceIn(10, 10000) * 2
-                        onChange(band.copy(freqHz = hz))
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Frekuensi", color = Color.White, fontWeight = FontWeight.Bold)
+                NumberField(
+                    label = "Hz",
+                    valueText = band.freqHz.toString(),
+                    onDark = true,
+                    onParsed = { hz ->
+                        val even = (hz.coerceIn(20.0, 20000.0) / 2).roundToInt() * 2
+                        onChange(band.copy(freqHz = even.coerceIn(20, 20000)))
                     },
-                    valueRange = logMin.toFloat()..logMax.toFloat(),
                 )
-                val gainRange = if (band.type == FilterType.PEAK) -12f..12f else -6f..6f
-                Text("Gain: ${"%.1f".format(band.gainDb)} dB")
-                Slider(
-                    value = band.gainDb.toFloat(),
-                    onValueChange = {
-                        val g = (it * 10).roundToInt() / 10.0
-                        // Geser gain = band mau dipakai. Tanpa ini band mati
-                        // (gain awal 0 dari DAC) terkirim tetap 0 dB.
+            }
+            Slider(
+                value = ln(band.freqHz.toDouble()).toFloat(),
+                onValueChange = {
+                    val hz = (exp(it.toDouble()) / 2).roundToInt().coerceIn(10, 10000) * 2
+                    onChange(band.copy(freqHz = hz))
+                },
+                valueRange = ln(20.0).toFloat()..ln(20000.0).toFloat(),
+                colors = sliderColors,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Gain", color = Color.White, fontWeight = FontWeight.Bold)
+                NumberField(
+                    label = "Gain dB",
+                    valueText = fmt(band.gainDb),
+                    onDark = true,
+                    onParsed = { db ->
+                        val g = (db.coerceIn(-gainLimit, gainLimit) * 10).roundToInt() / 10.0
                         onChange(band.copy(gainDb = g, enabled = band.enabled || g != 0.0))
                     },
-                    valueRange = gainRange,
                 )
-                val qRange = if (band.type == FilterType.PEAK) 0.2f..10f else 0.7f..1.0f
-                Text("Q: ${"%.2f".format(band.q)}")
-                Slider(
-                    value = band.q.toFloat().coerceIn(qRange.start, qRange.endInclusive),
-                    onValueChange = {
-                        val q = (it * 100).roundToInt() / 100.0
-                        onChange(band.copy(q = q))
+            }
+            Slider(
+                value = band.gainDb.toFloat(),
+                onValueChange = {
+                    val g = (it * 10).roundToInt() / 10.0
+                    // Geser gain = band mau dipakai. Tanpa ini band mati
+                    // (gain awal 0 dari DAC) terkirim tetap 0 dB.
+                    onChange(band.copy(gainDb = g, enabled = band.enabled || g != 0.0))
+                },
+                valueRange = (-gainLimit).toFloat()..gainLimit.toFloat(),
+                colors = sliderColors,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("Q", color = Color.White, fontWeight = FontWeight.Bold)
+                NumberField(
+                    label = "Q",
+                    valueText = "%.2f".format(band.q).replace('.', ','),
+                    onDark = true,
+                    onParsed = { q ->
+                        val clamped = q.coerceIn(qRange.start.toDouble(), qRange.endInclusive.toDouble())
+                        onChange(band.copy(q = (clamped * 100).roundToInt() / 100.0))
                     },
-                    valueRange = qRange,
                 )
-                KtProtocol.validate(band)?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error)
-                }
+            }
+            Slider(
+                value = band.q.toFloat().coerceIn(qRange.start, qRange.endInclusive),
+                onValueChange = {
+                    val q = (it * 100).roundToInt() / 100.0
+                    onChange(band.copy(q = q))
+                },
+                valueRange = qRange,
+                colors = sliderColors,
+            )
+            KtProtocol.validate(band)?.let {
+                Text(it, color = Color.White, fontWeight = FontWeight.Bold)
             }
         }
     }

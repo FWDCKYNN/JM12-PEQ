@@ -12,8 +12,8 @@ android {
         applicationId = "id.sigir.jm12peq"
         minSdk = 28
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.1.4"
+        versionCode = 6
+        versionName = "0.2.0"
     }
 
     buildTypes {
@@ -38,3 +38,26 @@ dependencies {
     implementation(libs.compose.material3)
     testImplementation(libs.junit)
 }
+
+// Ikon disimpan sebagai teks base64 karena push snapshot tidak bisa biner.
+// Saat build, ikon di-decode ke folder mipmap.
+val generateLauncherIcon by tasks.registering {
+    val b64 = rootProject.file("assets/icon-192.png.b64")
+    val densities = listOf("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi")
+    inputs.file(b64)
+    outputs.files(densities.flatMap { d ->
+        listOf(
+            file("src/main/res/mipmap-$d/ic_launcher.png"),
+            file("src/main/res/mipmap-$d/ic_launcher_round.png"),
+        )
+    })
+    doLast {
+        val bytes = java.util.Base64.getMimeDecoder().decode(b64.readText())
+        densities.forEach { d ->
+            val dir = file("src/main/res/mipmap-$d").apply { mkdirs() }
+            dir.resolve("ic_launcher.png").writeBytes(bytes)
+            dir.resolve("ic_launcher_round.png").writeBytes(bytes)
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(generateLauncherIcon) }
