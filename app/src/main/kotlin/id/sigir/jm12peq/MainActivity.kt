@@ -39,7 +39,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
@@ -81,7 +80,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -511,7 +512,8 @@ class MainActivity : ComponentActivity() {
     )
 
     private fun parseNumber(text: String): Double? =
-        text.trim().replace(',', '.').toDoubleOrNull()
+        text.trim().replace('−', '-').replace('–', '-')
+            .replace(" ", "").replace(',', '.').toDoubleOrNull()
 
     private fun fmt(value: Double, digits: Int = 1): String =
         "%+.${digits}f".format(value).replace('.', ',')
@@ -606,46 +608,73 @@ class MainActivity : ComponentActivity() {
         ) { content() }
     }
 
+    // Titik kurva dihitung sekali per perubahan bands (bukan tiap frame
+    // Canvas), sumbu log dipra-hitung. 72 titik cukup halus di lebar HP.
+    private val curveSteps = 72
+    private val curveLogFreq = DoubleArray(curveSteps + 1) {
+        ln(20.0) + ln(1000.0) * it / curveSteps
+    }
+
     @Composable
     private fun EqCurve(selected: Int, pal: Palette) {
-        Canvas(
-            modifier = Modifier.fillMaxWidth().height(104.dp),
-        ) {
+        val snapshot = bands.toList()
+        val points = remember(snapshot) {
+            FloatArray(curveSteps + 1) { i ->
+                responseDb(exp(curveLogFreq[i])).toFloat()
+            }
+        }
+        val dotDb = remember(snapshot) {
+            FloatArray(snapshot.size) { responseDb(snapshot[it].freqHz.toDouble()).toFloat() }
+        }
+        val path = remember { Path() }
+        val fill = remember { Path() }
+        val glowStroke = remember { Stroke(width = 10f, cap = StrokeCap.Round) }
+        val lineStroke = remember { Stroke(width = 4f, cap = StrokeCap.Round) }
+        val grid = remember(pal) { pal.text.copy(alpha = 0.10f) }
+        val zeroGrid = remember(pal) { pal.text.copy(alpha = 0.30f) }
+        val fillColor = remember(pal) { pal.accent.copy(alpha = 0.14f) }
+        val glowColor = remember(pal) { pal.accent.copy(alpha = 0.35f) }
+        Canvas(modifier = Modifier.fillMaxWidth().height(104.dp)) {
             val w = size.width
             val h = size.height
-            val grid = pal.text.copy(alpha = 0.10f)
-            for (db in listOf(-12, -6, 0, 6, 12)) {
+            for (db in -12..12 step 6) {
                 val y = h / 2 - (db / 14f) * (h / 2)
-                drawLine(
-                    if (db == 0) pal.text.copy(alpha = 0.30f) else grid,
-                    Offset(0f, y), Offset(w, y), strokeWidth = 1f,
-                )
+                drawLine(if (db == 0) zeroGrid else grid, Offset(0f, y), Offset(w, y), strokeWidth = 1f)
             }
-            for (f in listOf(100.0, 1000.0, 10000.0)) {
+            for (f in doubleArrayOf(100.0, 1000.0, 10000.0)) {
                 val x = (ln(f / 20.0) / ln(1000.0) * w).toFloat()
                 drawLine(grid, Offset(x, 0f), Offset(x, h), strokeWidth = 1f)
             }
-            fun yFor(db: Double): Float =
-                (h / 2 - (db.coerceIn(-14.0, 14.0) / 14.0) * (h / 2)).toFloat()
-            val path = Path()
-            val steps = 120
-            for (i in 0..steps) {
-                val freq = 20.0 * exp(ln(1000.0) * i / steps)
-                val x = w * i / steps
-                val y = yFor(responseDb(freq))
+            path.reset()
+            for (i in 0..curveSteps) {
+                val x = w * i / curveSteps
+                val y = h / 2 - (points[i].coerceIn(-14f, 14f) / 14f) * (h / 2)
                 if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
-            val fill = Path().apply { addPath(path); lineTo(w, h); lineTo(0f, h); close() }
-            drawPath(fill, pal.accent.copy(alpha = 0.14f))
-            // Pendar: garis tebal transparan di bawah garis utama.
-            drawPath(path, pal.accent.copy(alpha = 0.35f), style = Stroke(width = 10f, cap = StrokeCap.Round))
-            drawPath(path, pal.accent, style = Stroke(width = 4f, cap = StrokeCap.Round))
-            bands.forEachIndexed { index, band ->
+            fill.reset()
+            fill.addPath(path); fill.lineTo(w, h); fill.lineTo(0f, h); fill.close()
+            drawPath(fill, fillColor)
+            drawPath(path, glowColor, style = glowStroke)
+            drawPath(path, pal.accent, style = lineStroke)
+            snapshot.forEachIndexed { index, band ->
                 val x = (ln(band.freqHz / 20.0) / ln(1000.0) * w).toFloat()
-                val y = yFor(responseDb(band.freqHz.toDouble()))
+                val y = h / 2 - (dotDb[index].coerceIn(-14f, 14f) / 14f) * (h / 2)
                 drawCircle(pal.text, radius = if (index == selected) 11f else 7f, center = Offset(x, y))
                 drawCircle(bandColors[index], radius = if (index == selected) 8f else 5f, center = Offset(x, y))
             }
+        }
+    }
+
+    /** Peringatan clipping: baca bands hanya di sini, bukan di HomeScreen. */
+    @Composable
+    private fun ClippingWarning(preampDb: Double) {
+        val maxBoost = bands.filter { it.enabled }.maxOfOrNull { it.gainDb } ?: 0.0
+        if (maxBoost + preampDb > 0) {
+            Text(
+                "Peringatan: boost terbesar ${fmt(maxBoost)} dB dengan preamp " +
+                    "${fmt(preampDb)} dB berisiko clipping. Peringatan saja, Simpan tetap bisa dilanjutkan.",
+                color = Color(0xFFFF8A80), fontSize = 12.sp,
+            )
         }
     }
 
@@ -684,47 +713,76 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Kolom angka yang bisa diketik; koma atau titik sama-sama diterima. */
+    /**
+     * Kotak nilai ringkas: tombol − / + menyatu di sisi kotak, rentang
+     * satu baris kecil di bawah. Keyboard teks agar tanda + dan − bisa
+     * diketik, bukan hanya titik/koma. Anti-slop: satu hierarki jelas,
+     * tanpa label melayang dan angka skala berdesakan.
+     */
     @Composable
     private fun NumberField(
-        label: String, valueText: String, pal: Palette,
+        label: String, valueText: String, currentValue: Double, step: Double,
+        rangeText: String, pal: Palette,
         modifier: Modifier = Modifier, onParsed: (Double) -> Unit,
     ) {
         var text by remember(valueText) { mutableStateOf(valueText) }
-        OutlinedTextField(
-            value = text,
-            onValueChange = { input ->
-                text = input
-                parseNumber(input)?.let(onParsed)
-            },
-            label = { Text(label, fontSize = 10.sp) },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            modifier = modifier.width(92.dp),
-            colors = TextFieldDefaults.colors(
-                focusedContainerColor = pal.card,
-                unfocusedContainerColor = pal.card,
-                focusedTextColor = pal.text,
-                unfocusedTextColor = pal.text,
-                focusedLabelColor = pal.muted,
-                unfocusedLabelColor = pal.muted,
-                cursorColor = pal.accent,
-                focusedIndicatorColor = pal.accent,
-                unfocusedIndicatorColor = pal.border,
-            ),
-        )
+        Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp))
+                    .background(pal.card).border(1.dp, pal.border, RoundedCornerShape(10.dp)),
+            ) {
+                Box(
+                    modifier = Modifier.width(17.dp).height(42.dp)
+                        .clickable { onParsed(currentValue - step) },
+                    contentAlignment = Alignment.Center,
+                ) { Text("−", color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { input ->
+                        val filtered = input.filter { it.isDigit() || it in "+-−.," }
+                        text = filtered
+                        parseNumber(filtered)?.let(onParsed)
+                    },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                    modifier = Modifier.weight(1f).height(42.dp),
+                    textStyle = TextStyle(
+                        color = pal.text, fontSize = 12.sp, textAlign = TextAlign.Center,
+                    ),
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        focusedTextColor = pal.text,
+                        unfocusedTextColor = pal.text,
+                        cursorColor = pal.accent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                    ),
+                )
+                Box(
+                    modifier = Modifier.width(17.dp).height(42.dp)
+                        .clickable { onParsed(currentValue + step) },
+                    contentAlignment = Alignment.Center,
+                ) { Text("+", color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+            }
+            Text(
+                "$label · $rangeText", color = pal.muted, fontSize = 9.sp,
+                maxLines = 1, modifier = Modifier.padding(top = 3.dp),
+            )
+        }
     }
 
     /**
      * Slider berdiri custom: sentuh/seret langsung mengikuti jari, thumb
-     * bulat bersih, garis detent di nilai tengah (gain/preamp 0), angka
-     * skala atas/tengah/bawah di samping sesuai posisi nilainya.
+     * bulat bersih, garis detent + penanda "0" hanya di titik netral
+     * gain/preamp. Angka skala samping dibuang (berdesakan); rentang
+     * ditampilkan satu baris di bawah kotak nilai.
      */
     @Composable
     private fun VerticalSlider(
         value: Float, range: ClosedFloatingPointRange<Float>, pal: Palette,
-        color: Color, scaleTop: String, scaleMid: String, scaleBottom: String,
-        midValue: Float, centerValue: Float? = null, height: Int = 150,
+        color: Color, centerValue: Float? = null, height: Int = 150,
         onChange: (Float) -> Unit,
     ) {
         val span = range.endInclusive - range.start
@@ -741,19 +799,9 @@ class MainActivity : ComponentActivity() {
             val f = (1f - y / heightPx).coerceIn(0f, 1f)
             onChange(range.start + f * span)
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            BoxWithConstraints(modifier = Modifier.width(24.dp).height(height.dp)) {
-                val h = maxHeight
-                val midF = ((midValue - range.start) / span).coerceIn(0f, 1f)
-                Text(scaleTop, color = pal.muted, fontSize = 9.sp,
-                    modifier = Modifier.align(Alignment.TopEnd).offset(y = (-2).dp))
-                Text(scaleMid, color = pal.muted, fontSize = 9.sp,
-                    modifier = Modifier.align(Alignment.TopEnd).offset(y = h * (1f - midF) - 6.dp))
-                Text(scaleBottom, color = pal.muted, fontSize = 9.sp,
-                    modifier = Modifier.align(Alignment.TopEnd).offset(y = h - 12.dp))
-            }
+        Box(modifier = Modifier.width(48.dp).height(height.dp)) {
             Box(
-                modifier = Modifier.width(40.dp).height(height.dp)
+                modifier = Modifier.fillMaxSize()
                     .onSizeChanged { heightPx = it.height.toFloat() }
                     .pointerInput(range) {
                         detectTapGestures { offset -> update(offset.y) }
@@ -789,6 +837,15 @@ class MainActivity : ComponentActivity() {
                     drawCircle(color, radius = 13f, center = Offset(cx, thumbY))
                 }
             }
+            if (centerValue != null) {
+                val cf = ((centerValue - range.start) / span).coerceIn(0f, 1f)
+                Text(
+                    "0", color = pal.muted, fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.align(Alignment.CenterEnd)
+                        .offset(y = ((0.5f - cf) * height).dp),
+                )
+            }
         }
     }
 
@@ -818,8 +875,8 @@ class MainActivity : ComponentActivity() {
             2 -> isSystemInDarkTheme()
             else -> true
         }
-        val pal = palette(dark)
-        val t = labels(english)
+        val pal = remember(dark) { palette(dark) }
+        val t = remember(english) { labels(english) }
         // Status koneksi dibaca ulang tiap status berubah (colok/cabut/izin).
         val connected = remember(status) { findDevice() != null }
 
@@ -970,10 +1027,12 @@ class MainActivity : ComponentActivity() {
                             },
                             label = "bandSwipe",
                         ) { index ->
-                            BandEditor(index, bands[index], pal, t) { updated -> bands[index] = updated }
+                            BandEditor(index, bands[index], pal, t) { updated ->
+                                if (updated != bands[index]) bands[index] = updated
+                            }
                         }
                     }
-                    GlassCard(pal, Modifier.width(92.dp)) {
+                    GlassCard(pal, Modifier.width(100.dp)) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -983,15 +1042,18 @@ class MainActivity : ComponentActivity() {
                                 value = preampDb.toFloat(),
                                 range = -18f..3f,
                                 pal = pal, color = pal.accent,
-                                scaleTop = "+3", scaleMid = "0", scaleBottom = "-18",
-                                midValue = 0f, centerValue = 0f, height = 196,
+                                centerValue = 0f, height = 196,
                             ) { db ->
                                 val snapped = (db * 2).roundToInt() / 2.0
-                                globalGainStep = ((snapped / 1.5).roundToInt() + 13).coerceIn(1, 15)
+                                val step = ((snapped / 1.5).roundToInt() + 13).coerceIn(1, 15)
+                                if (step != globalGainStep) globalGainStep = step
                             }
                             Text("${fmt(preampDb)} dB", color = pal.text,
                                 fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            NumberField("dB", fmt(preampDb), pal, Modifier.width(68.dp)) { db ->
+                            NumberField(
+                                "dB", fmt(preampDb), preampDb, 1.5,
+                                "−18 s.d. +3", pal, Modifier.width(72.dp),
+                            ) { db ->
                                 globalGainStep = ((db.coerceIn(-18.0, 3.0) / 1.5).roundToInt() + 13)
                                     .coerceIn(1, 15)
                             }
@@ -1005,7 +1067,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    bands.forEachIndexed { index, _ ->
+                    repeat(KtProtocol.BAND_COUNT) { index ->
                         Box(
                             modifier = Modifier.padding(horizontal = 3.dp)
                                 .width(if (index == selected) 18.dp else 7.dp).height(7.dp)
@@ -1019,7 +1081,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    bands.forEachIndexed { index, _ ->
+                    repeat(KtProtocol.BAND_COUNT) { index ->
                         val isSelected = index == selected
                         Box(
                             modifier = Modifier.weight(1f)
@@ -1039,14 +1101,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                val maxBoost = bands.filter { it.enabled }.maxOfOrNull { it.gainDb } ?: 0.0
-                if (maxBoost + preampDb > 0) {
-                    Text(
-                        "Peringatan: boost terbesar ${fmt(maxBoost)} dB dengan preamp " +
-                            "${fmt(preampDb)} dB berisiko clipping. Turunkan preamp.",
-                        color = Color(0xFFFF8A80), fontSize = 12.sp,
-                    )
-                }
+                ClippingWarning(preampDb)
 
                 Spacer(Modifier.weight(1f))
                 GlassButton(
@@ -1568,13 +1623,14 @@ class MainActivity : ComponentActivity() {
                         value = ln(band.freqHz.toDouble()).toFloat(),
                         range = ln(20.0).toFloat()..ln(20000.0).toFloat(),
                         pal = pal, color = color,
-                        scaleTop = "20k", scaleMid = "1k", scaleBottom = "20",
-                        midValue = ln(1000.0).toFloat(),
                     ) {
                         val hz = (exp(it.toDouble()) / 2).roundToInt().coerceIn(10, 10000) * 2
                         onChange(band.copy(freqHz = hz))
                     }
-                    NumberField("Hz", band.freqHz.toString(), pal, Modifier.width(62.dp)) { hz ->
+                    NumberField(
+                        "Hz", band.freqHz.toString(), band.freqHz.toDouble(), 10.0,
+                        "20–20k", pal, Modifier.width(64.dp),
+                    ) { hz ->
                         val even = (hz.coerceIn(20.0, 20000.0) / 2).roundToInt() * 2
                         onChange(band.copy(freqHz = even.coerceIn(20, 20000)))
                     }
@@ -1584,17 +1640,18 @@ class MainActivity : ComponentActivity() {
                     VerticalSlider(
                         value = band.gainDb.toFloat(),
                         range = (-gainLimit).toFloat()..gainLimit.toFloat(),
-                        pal = pal, color = color,
-                        scaleTop = "+${gainLimit.toInt()}", scaleMid = "0",
-                        scaleBottom = "-${gainLimit.toInt()}",
-                        midValue = 0f, centerValue = 0f,
+                        pal = pal, color = color, centerValue = 0f,
                     ) {
                         val g = (it * 10).roundToInt() / 10.0
                         // Menggeser gain berarti band dipakai; tanpa ini band mati
                         // (gain awal 0 dari DAC) terkirim tetap 0 dB.
                         onChange(band.copy(gainDb = g, enabled = band.enabled || g != 0.0))
                     }
-                    NumberField("dB", fmt(band.gainDb), pal, Modifier.width(62.dp)) { db ->
+                    NumberField(
+                        "dB", fmt(band.gainDb), band.gainDb, 0.1,
+                        "−${gainLimit.toInt()} s.d. +${gainLimit.toInt()}", pal,
+                        Modifier.width(64.dp),
+                    ) { db ->
                         val g = (db.coerceIn(-gainLimit, gainLimit) * 10).roundToInt() / 10.0
                         onChange(band.copy(gainDb = g, enabled = band.enabled || g != 0.0))
                     }
@@ -1604,15 +1661,15 @@ class MainActivity : ComponentActivity() {
                     VerticalSlider(
                         value = band.q.toFloat().coerceIn(qRange.start, qRange.endInclusive),
                         range = qRange, pal = pal, color = color,
-                        scaleTop = if (band.type == FilterType.PEAK) "10" else "1,0",
-                        scaleMid = if (band.type == FilterType.PEAK) "1" else "0,85",
-                        scaleBottom = if (band.type == FilterType.PEAK) "0,2" else "0,7",
-                        midValue = if (band.type == FilterType.PEAK) 1f else 0.85f,
                     ) {
                         val q = (it * 100).roundToInt() / 100.0
                         onChange(band.copy(q = q))
                     }
-                    NumberField("Q", "%.2f".format(band.q).replace('.', ','), pal, Modifier.width(62.dp)) { q ->
+                    NumberField(
+                        "Q", "%.2f".format(band.q).replace('.', ','), band.q, 0.01,
+                        if (band.type == FilterType.PEAK) "0,2–10" else "0,7–1,0",
+                        pal, Modifier.width(64.dp),
+                    ) { q ->
                         val clamped = q.coerceIn(qRange.start.toDouble(), qRange.endInclusive.toDouble())
                         onChange(band.copy(q = (clamped * 100).roundToInt() / 100.0))
                     }
