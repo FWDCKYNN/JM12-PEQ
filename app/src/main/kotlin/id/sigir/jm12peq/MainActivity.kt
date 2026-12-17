@@ -665,19 +665,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Peringatan clipping: baca bands hanya di sini, bukan di HomeScreen. */
-    @Composable
-    private fun ClippingWarning(preampDb: Double) {
-        val maxBoost = bands.filter { it.enabled }.maxOfOrNull { it.gainDb } ?: 0.0
-        if (maxBoost + preampDb > 0) {
-            Text(
-                "Peringatan: boost terbesar ${fmt(maxBoost)} dB dengan preamp " +
-                    "${fmt(preampDb)} dB berisiko clipping. Peringatan saja, Simpan tetap bisa dilanjutkan.",
-                color = Color(0xFFFF8A80), fontSize = 12.sp,
-            )
-        }
-    }
-
     @Composable
     private fun GlassButton(
         text: String, pal: Palette, modifier: Modifier = Modifier,
@@ -714,58 +701,43 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Kotak nilai ringkas: tombol − / + menyatu di sisi kotak, rentang
-     * satu baris kecil di bawah. Keyboard teks agar tanda + dan − bisa
-     * diketik, bukan hanya titik/koma. Anti-slop: satu hierarki jelas,
-     * tanpa label melayang dan angka skala berdesakan.
+     * Kotak nilai ringkas, rentang satu baris kecil di bawah. Tanda
+     * plus/minus ada di keyboard (KeyboardType.Text menampilkan simbol
+     * di keyboard Samsung), bukan tombol di UI. Parser menerima +6,
+     * -3,5, dan minus unicode.
      */
     @Composable
     private fun NumberField(
-        label: String, valueText: String, currentValue: Double, step: Double,
-        rangeText: String, pal: Palette,
+        label: String, valueText: String, rangeText: String, pal: Palette,
         modifier: Modifier = Modifier, onParsed: (Double) -> Unit,
     ) {
         var text by remember(valueText) { mutableStateOf(valueText) }
         Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.clip(RoundedCornerShape(10.dp))
+            OutlinedTextField(
+                value = text,
+                onValueChange = { input ->
+                    val filtered = input.filter { it.isDigit() || it in "+-−.," }
+                    text = filtered
+                    parseNumber(filtered)?.let(onParsed)
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                modifier = Modifier.fillMaxWidth().height(42.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(pal.card).border(1.dp, pal.border, RoundedCornerShape(10.dp)),
-            ) {
-                Box(
-                    modifier = Modifier.width(17.dp).height(42.dp)
-                        .clickable { onParsed(currentValue - step) },
-                    contentAlignment = Alignment.Center,
-                ) { Text("−", color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { input ->
-                        val filtered = input.filter { it.isDigit() || it in "+-−.," }
-                        text = filtered
-                        parseNumber(filtered)?.let(onParsed)
-                    },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                    modifier = Modifier.weight(1f).height(42.dp),
-                    textStyle = TextStyle(
-                        color = pal.text, fontSize = 12.sp, textAlign = TextAlign.Center,
-                    ),
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        focusedTextColor = pal.text,
-                        unfocusedTextColor = pal.text,
-                        cursorColor = pal.accent,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                    ),
-                )
-                Box(
-                    modifier = Modifier.width(17.dp).height(42.dp)
-                        .clickable { onParsed(currentValue + step) },
-                    contentAlignment = Alignment.Center,
-                ) { Text("+", color = pal.text, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
-            }
+                textStyle = TextStyle(
+                    color = pal.text, fontSize = 13.sp, textAlign = TextAlign.Center,
+                ),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedTextColor = pal.text,
+                    unfocusedTextColor = pal.text,
+                    cursorColor = pal.accent,
+                    focusedIndicatorColor = Color.Transparent,
+                    unfocusedIndicatorColor = Color.Transparent,
+                ),
+            )
             Text(
                 "$label · $rangeText", color = pal.muted, fontSize = 9.sp,
                 maxLines = 1, modifier = Modifier.padding(top = 3.dp),
@@ -853,6 +825,7 @@ class MainActivity : ComponentActivity() {
     private fun HomeScreen() {
         var selected by remember { mutableStateOf(0) }
         var showSaveChoice by remember { mutableStateOf(false) }
+        var showClippingConfirm by remember { mutableStateOf(false) }
         var showPresetName by remember { mutableStateOf(false) }
         var showPresetList by remember { mutableStateOf(false) }
         var showAutoEq by remember { mutableStateOf(false) }
@@ -1051,7 +1024,7 @@ class MainActivity : ComponentActivity() {
                             Text("${fmt(preampDb)} dB", color = pal.text,
                                 fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             NumberField(
-                                "dB", fmt(preampDb), preampDb, 1.5,
+                                "dB", fmt(preampDb),
                                 "−18 s.d. +3", pal, Modifier.width(72.dp),
                             ) { db ->
                                 globalGainStep = ((db.coerceIn(-18.0, 3.0) / 1.5).roundToInt() + 13)
@@ -1101,8 +1074,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                ClippingWarning(preampDb)
-
                 Spacer(Modifier.weight(1f))
                 GlassButton(
                     text = if (busy) t.processing else t.save,
@@ -1149,7 +1120,12 @@ class MainActivity : ComponentActivity() {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassButton(t.saveChip, pal, Modifier.fillMaxWidth(), enabled = !busy, primary = true) {
                             showSaveChoice = false
-                            actionSend(DacSnapshot(eqOn, bands.toList(), globalGainStep, reservedBytes), "Pengaturan")
+                            val maxBoost = bands.filter { it.enabled }.maxOfOrNull { it.gainDb } ?: 0.0
+                            if (maxBoost + KtProtocol.globalGainDb(globalGainStep) > 0) {
+                                showClippingConfirm = true
+                            } else {
+                                actionSend(DacSnapshot(eqOn, bands.toList(), globalGainStep, reservedBytes), "Pengaturan")
+                            }
                         }
                         GlassButton(t.savePreset, pal, Modifier.fillMaxWidth(), enabled = !busy) {
                             showSaveChoice = false
@@ -1164,6 +1140,36 @@ class MainActivity : ComponentActivity() {
                 },
                 confirmButton = {},
                 dismissButton = { TextButton(onClick = { showSaveChoice = false }) { Text(t.cancel, color = pal.accent) } },
+            )
+        }
+
+        if (showClippingConfirm) {
+            val maxBoost = bands.filter { it.enabled }.maxOfOrNull { it.gainDb } ?: 0.0
+            val preampDb = KtProtocol.globalGainDb(globalGainStep)
+            AlertDialog(
+                onDismissRequest = { showClippingConfirm = false },
+                containerColor = pal.dialog,
+                titleContentColor = pal.text,
+                textContentColor = pal.text,
+                title = { Text("Peringatan Clipping", color = pal.accent) },
+                text = {
+                    Text(
+                        "Boost terbesar ${fmt(maxBoost)} dB dengan preamp " +
+                            "${fmt(preampDb)} dB berisiko clipping.",
+                        fontSize = 13.sp,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showClippingConfirm = false
+                        actionSend(DacSnapshot(eqOn, bands.toList(), globalGainStep, reservedBytes), "Pengaturan")
+                    }) { Text("Lanjut Simpan", color = pal.accent, fontWeight = FontWeight.Bold) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showClippingConfirm = false }) {
+                        Text(t.cancel, color = pal.accent)
+                    }
+                },
             )
         }
 
@@ -1628,7 +1634,7 @@ class MainActivity : ComponentActivity() {
                         onChange(band.copy(freqHz = hz))
                     }
                     NumberField(
-                        "Hz", band.freqHz.toString(), band.freqHz.toDouble(), 10.0,
+                        "Hz", band.freqHz.toString(),
                         "20–20k", pal, Modifier.width(64.dp),
                     ) { hz ->
                         val even = (hz.coerceIn(20.0, 20000.0) / 2).roundToInt() * 2
@@ -1648,7 +1654,7 @@ class MainActivity : ComponentActivity() {
                         onChange(band.copy(gainDb = g, enabled = band.enabled || g != 0.0))
                     }
                     NumberField(
-                        "dB", fmt(band.gainDb), band.gainDb, 0.1,
+                        "dB", fmt(band.gainDb),
                         "−${gainLimit.toInt()} s.d. +${gainLimit.toInt()}", pal,
                         Modifier.width(64.dp),
                     ) { db ->
@@ -1666,7 +1672,7 @@ class MainActivity : ComponentActivity() {
                         onChange(band.copy(q = q))
                     }
                     NumberField(
-                        "Q", "%.2f".format(band.q).replace('.', ','), band.q, 0.01,
+                        "Q", "%.2f".format(band.q).replace('.', ','),
                         if (band.type == FilterType.PEAK) "0,2–10" else "0,7–1,0",
                         pal, Modifier.width(64.dp),
                     ) { q ->
