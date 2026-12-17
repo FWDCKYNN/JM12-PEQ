@@ -1,4 +1,4 @@
-# Riset Project PEQ JCally JM12 (tanpa flash firmware)
+# Catatan Riset: PEQ JCally JM12 Tanpa Flash Firmware
 
 Tanggal: 2026-12-16
 
@@ -46,8 +46,8 @@ Ada DUA protokol berbeda di chip yang sama:
 
 2. **Firmware JA11** memakai protokol FiiO (`aa 0a ...`, report ID 0x02)
    yang didokumentasikan ja11-config di bawah. Protokol ini hanya
-   berlaku kalau JM12 sudah di-flash firmware JA11, yang justru kita
-   hindari. Jadi implementasi kita mengikuti protokol register stok.
+   berlaku kalau JM12 sudah di-flash firmware JA11, yang justru dihindari proyek ini.
+   Implementasi JM12 PEQ mengikuti protokol register stok.
 
 ## Protokol HID KT02H20 (dari ja11-config, EUPL-1.2)
 
@@ -71,13 +71,13 @@ Ada DUA protokol berbeda di chip yang sama:
 
 ## Yang dibutuhkan
 
-### Dari Sigir
+### Dari pengguna
 - HP Android 9+ dengan USB host (OTG). JM12 langsung colok USB-C.
-- JM12 + IEM buat pengujian nyata (aku tidak punya hardware-nya).
-- Model IEM + target suara, buat preset pertama.
+- JM12 dan IEM untuk pengujian pada perangkat asli.
+- Model IEM dan target suara untuk preset pertama.
 - Akun GitHub yang sudah ada, buat build APK via GitHub Actions.
 
-### Teknis (disiapkan Muse)
+### Teknis
 - Kotlin native + Jetpack Compose, satu activity, tanpa dependency berat.
 - Android USB Host API: UsbManager, izin USB, claim interface HID,
   bulkTransfer ke endpoint interrupt IN/OUT. Tanpa root.
