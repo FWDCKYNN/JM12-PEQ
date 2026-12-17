@@ -19,18 +19,29 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -47,8 +58,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,6 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -515,6 +525,7 @@ class MainActivity : ComponentActivity() {
         val text: Color,
         val muted: Color,
         val accent: Color,
+        val dialog: Color,
     )
 
     private fun palette(dark: Boolean): Palette = if (dark) Palette(
@@ -525,6 +536,7 @@ class MainActivity : ComponentActivity() {
         text = Color(0xFFF2F5FA),
         muted = Color(0xFF9AA7BD),
         accent = Color(0xFF2DD4BF),
+        dialog = Color(0xFF1A2033),
     ) else Palette(
         dark = false,
         bg = Brush.verticalGradient(listOf(Color(0xFFF4F7FC), Color(0xFFE3ECF9), Color(0xFFF8FAFD))),
@@ -533,6 +545,7 @@ class MainActivity : ComponentActivity() {
         text = Color(0xFF141A26),
         muted = Color(0xFF5A6B80),
         accent = Color(0xFF0E9594),
+        dialog = Color(0xFFF2F6FC),
     )
 
     /** Label antarmuka dua bahasa. */
@@ -596,7 +609,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun EqCurve(selected: Int, pal: Palette) {
         Canvas(
-            modifier = Modifier.fillMaxWidth().height(132.dp),
+            modifier = Modifier.fillMaxWidth().height(104.dp),
         ) {
             val w = size.width
             val h = size.height
@@ -702,27 +715,80 @@ class MainActivity : ComponentActivity() {
         )
     }
 
-    /** Slider berdiri: Slider horizontal diputar -90 derajat dalam kotak tetap. */
+    /**
+     * Slider berdiri custom: sentuh/seret langsung mengikuti jari, thumb
+     * bulat bersih, garis detent di nilai tengah (gain/preamp 0), angka
+     * skala atas/tengah/bawah di samping sesuai posisi nilainya.
+     */
     @Composable
     private fun VerticalSlider(
         value: Float, range: ClosedFloatingPointRange<Float>, pal: Palette,
-        color: Color, onChange: (Float) -> Unit,
+        color: Color, scaleTop: String, scaleMid: String, scaleBottom: String,
+        midValue: Float, centerValue: Float? = null, height: Int = 150,
+        onChange: (Float) -> Unit,
     ) {
-        Box(
-            modifier = Modifier.width(64.dp).height(148.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Slider(
-                value = value,
-                onValueChange = onChange,
-                valueRange = range,
-                modifier = Modifier.width(148.dp).graphicsLayer { rotationZ = -90f },
-                colors = SliderDefaults.colors(
-                    thumbColor = color,
-                    activeTrackColor = color,
-                    inactiveTrackColor = pal.text.copy(alpha = 0.18f),
-                ),
-            )
+        val span = range.endInclusive - range.start
+        val fraction = ((value - range.start) / span).coerceIn(0f, 1f)
+        var dragging by remember { mutableStateOf(false) }
+        val animated by animateFloatAsState(
+            targetValue = fraction,
+            animationSpec = tween(if (dragging) 0 else 120),
+            label = "vSlider",
+        )
+        val shown = if (dragging) fraction else animated
+        var heightPx by remember { mutableStateOf(1f) }
+        fun update(y: Float) {
+            val f = (1f - y / heightPx).coerceIn(0f, 1f)
+            onChange(range.start + f * span)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            BoxWithConstraints(modifier = Modifier.width(24.dp).height(height.dp)) {
+                val h = maxHeight
+                val midF = ((midValue - range.start) / span).coerceIn(0f, 1f)
+                Text(scaleTop, color = pal.muted, fontSize = 9.sp,
+                    modifier = Modifier.align(Alignment.TopEnd).offset(y = (-2).dp))
+                Text(scaleMid, color = pal.muted, fontSize = 9.sp,
+                    modifier = Modifier.align(Alignment.TopEnd).offset(y = h * (1f - midF) - 6.dp))
+                Text(scaleBottom, color = pal.muted, fontSize = 9.sp,
+                    modifier = Modifier.align(Alignment.TopEnd).offset(y = h - 12.dp))
+            }
+            Box(
+                modifier = Modifier.width(40.dp).height(height.dp)
+                    .onSizeChanged { heightPx = it.height.toFloat() }
+                    .pointerInput(range) {
+                        detectTapGestures { offset -> update(offset.y) }
+                    }
+                    .pointerInput(range) {
+                        detectVerticalDragGestures(
+                            onDragStart = { dragging = true; update(it.y) },
+                            onDragEnd = { dragging = false },
+                            onDragCancel = { dragging = false },
+                        ) { change, _ -> update(change.position.y); change.consume() }
+                    },
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val cx = size.width / 2
+                    val top = 14f
+                    val bottom = size.height - 14f
+                    val thumbY = bottom - shown * (bottom - top)
+                    val track = pal.text.copy(alpha = 0.18f)
+                    drawLine(track, Offset(cx, top), Offset(cx, bottom), strokeWidth = 10f, cap = StrokeCap.Round)
+                    val fillFrom = if (centerValue != null) {
+                        val cf = ((centerValue - range.start) / span).coerceIn(0f, 1f)
+                        bottom - cf * (bottom - top)
+                    } else bottom
+                    drawLine(color, Offset(cx, fillFrom), Offset(cx, thumbY), strokeWidth = 10f, cap = StrokeCap.Round)
+                    if (centerValue != null) {
+                        drawLine(
+                            pal.text.copy(alpha = 0.55f),
+                            Offset(cx - 16f, fillFrom), Offset(cx + 16f, fillFrom),
+                            strokeWidth = 3f, cap = StrokeCap.Round,
+                        )
+                    }
+                    drawCircle(Color.White, radius = 17f, center = Offset(cx, thumbY))
+                    drawCircle(color, radius = 13f, center = Offset(cx, thumbY))
+                }
+            }
         }
     }
 
@@ -830,8 +896,8 @@ class MainActivity : ComponentActivity() {
 
         Box(modifier = Modifier.fillMaxSize().background(pal.bg)) {
             Column(
-                modifier = Modifier.fillMaxSize().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize().padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 // Header
                 Row(
@@ -873,22 +939,66 @@ class MainActivity : ComponentActivity() {
                     GlassButton("AutoEq", pal, Modifier.weight(1f), enabled = !busy) { showAutoEq = true }
                 }
 
-                // Kartu band terpilih, geser menyamping untuk pindah band.
+                // Kartu band (kiri) + fader preamp tegak (kanan).
+                val preampDb = KtProtocol.globalGainDb(globalGainStep)
                 var dragTotal by remember { mutableStateOf(0f) }
-                GlassCard(
-                    pal,
-                    Modifier.fillMaxWidth().pointerInput(selected) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { dragTotal = 0f },
-                            onDragEnd = {
-                                if (dragTotal < -80f) selected = (selected + 1).coerceAtMost(4)
-                                if (dragTotal > 80f) selected = (selected - 1).coerceAtLeast(0)
-                            },
-                        ) { _, amount -> dragTotal += amount }
-                    },
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    BandEditor(selected, bands[selected], pal, t) { updated -> bands[selected] = updated }
+                    GlassCard(
+                        pal,
+                        Modifier.weight(1f).pointerInput(selected) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { dragTotal = 0f },
+                                onDragEnd = {
+                                    if (dragTotal < -60f) selected = (selected + 1).coerceAtMost(4)
+                                    if (dragTotal > 60f) selected = (selected - 1).coerceAtLeast(0)
+                                },
+                            ) { _, amount -> dragTotal += amount }
+                        },
+                    ) {
+                        AnimatedContent(
+                            targetState = selected,
+                            transitionSpec = {
+                                val dir = if (targetState > initialState) 1 else -1
+                                (slideInHorizontally(tween(260)) { dir * it / 3 } + fadeIn(tween(260)))
+                                    .togetherWith(
+                                        slideOutHorizontally(tween(260)) { -dir * it / 3 } +
+                                            fadeOut(tween(200)),
+                                    )
+                            },
+                            label = "bandSwipe",
+                        ) { index ->
+                            BandEditor(index, bands[index], pal, t) { updated -> bands[index] = updated }
+                        }
+                    }
+                    GlassCard(pal, Modifier.width(92.dp)) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text("Preamp", color = pal.text, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            VerticalSlider(
+                                value = preampDb.toFloat(),
+                                range = -18f..3f,
+                                pal = pal, color = pal.accent,
+                                scaleTop = "+3", scaleMid = "0", scaleBottom = "-18",
+                                midValue = 0f, centerValue = 0f, height = 196,
+                            ) { db ->
+                                val snapped = (db * 2).roundToInt() / 2.0
+                                globalGainStep = ((snapped / 1.5).roundToInt() + 13).coerceIn(1, 15)
+                            }
+                            Text("${fmt(preampDb)} dB", color = pal.text,
+                                fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            NumberField("dB", fmt(preampDb), pal, Modifier.width(68.dp)) { db ->
+                                globalGainStep = ((db.coerceIn(-18.0, 3.0) / 1.5).roundToInt() + 13)
+                                    .coerceIn(1, 15)
+                            }
+                        }
+                    }
                 }
+                Text(t.preampNote, color = pal.muted, fontSize = 10.sp)
 
                 // Indikator titik + chip band
                 Row(
@@ -926,42 +1036,6 @@ class MainActivity : ComponentActivity() {
                                 fontWeight = FontWeight.SemiBold, fontSize = 11.sp,
                             )
                         }
-                    }
-                }
-
-                // Preamp
-                val preampDb = KtProtocol.globalGainDb(globalGainStep)
-                GlassCard(pal, Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("Preamp", color = pal.text, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                            NumberField("Preamp dB", fmt(preampDb), pal) { db ->
-                                globalGainStep = ((db.coerceIn(-18.0, 3.0) / 1.5).roundToInt() + 13)
-                                    .coerceIn(1, 15)
-                            }
-                        }
-                        Slider(
-                            value = preampDb.toFloat(),
-                            onValueChange = { db ->
-                                val snapped = (db * 2).roundToInt() / 2.0
-                                globalGainStep = ((snapped / 1.5).roundToInt() + 13).coerceIn(1, 15)
-                            },
-                            valueRange = -18f..3f,
-                            steps = 41,
-                            colors = SliderDefaults.colors(
-                                thumbColor = pal.accent,
-                                activeTrackColor = pal.accent,
-                                inactiveTrackColor = pal.text.copy(alpha = 0.18f),
-                            ),
-                        )
-                        Text(
-                            "${fmt(preampDb)} dB · ${t.preampNote}",
-                            color = pal.muted, fontSize = 11.sp,
-                        )
                     }
                 }
 
@@ -1012,7 +1086,10 @@ class MainActivity : ComponentActivity() {
         if (showSaveChoice) {
             AlertDialog(
                 onDismissRequest = { showSaveChoice = false },
-                title = { Text(t.save) },
+                containerColor = pal.dialog,
+                titleContentColor = pal.text,
+                textContentColor = pal.text,
+                title = { Text(t.save, color = pal.accent) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassButton(t.saveChip, pal, Modifier.fillMaxWidth(), enabled = !busy, primary = true) {
@@ -1031,19 +1108,22 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 confirmButton = {},
-                dismissButton = { TextButton(onClick = { showSaveChoice = false }) { Text(t.cancel) } },
+                dismissButton = { TextButton(onClick = { showSaveChoice = false }) { Text(t.cancel, color = pal.accent) } },
             )
         }
 
         if (showPresetName) {
             AlertDialog(
                 onDismissRequest = { showPresetName = false },
-                title = { Text("Nama Preset") },
+                containerColor = pal.dialog,
+                titleContentColor = pal.text,
+                textContentColor = pal.text,
+                title = { Text("Nama Preset", color = pal.accent) },
                 text = {
                     OutlinedTextField(
                         value = presetName,
                         onValueChange = { presetName = it },
-                        label = { Text("Nama preset") },
+                        label = { Text("Nama preset", color = pal.accent) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1056,9 +1136,9 @@ class MainActivity : ComponentActivity() {
                             savePreset(presetName.trim())
                             showPresetName = false
                         }
-                    }) { Text(t.savePreset) }
+                    }) { Text(t.savePreset, color = pal.accent) }
                 },
-                dismissButton = { TextButton(onClick = { showPresetName = false }) { Text(t.cancel) } },
+                dismissButton = { TextButton(onClick = { showPresetName = false }) { Text(t.cancel, color = pal.accent) } },
             )
         }
 
@@ -1066,7 +1146,10 @@ class MainActivity : ComponentActivity() {
             val names = remember(presetVersion) { loadPresets().keys().asSequence().toList() }
             AlertDialog(
                 onDismissRequest = { showPresetList = false },
-                title = { Text(t.preset) },
+                containerColor = pal.dialog,
+                titleContentColor = pal.text,
+                textContentColor = pal.text,
+                title = { Text(t.preset, color = pal.accent) },
                 text = {
                     Column(
                         modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -1097,7 +1180,7 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 confirmButton = {},
-                dismissButton = { TextButton(onClick = { showPresetList = false }) { Text(t.close) } },
+                dismissButton = { TextButton(onClick = { showPresetList = false }) { Text(t.close, color = pal.accent) } },
             )
         }
 
@@ -1141,7 +1224,10 @@ class MainActivity : ComponentActivity() {
             )
             AlertDialog(
                 onDismissRequest = { showAutoEq = false },
-                title = { Text("AutoEq") },
+                containerColor = pal.dialog,
+                titleContentColor = pal.text,
+                textContentColor = pal.text,
+                title = { Text("AutoEq", color = pal.accent) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
@@ -1163,19 +1249,22 @@ class MainActivity : ComponentActivity() {
                     }
                 },
                 confirmButton = {},
-                dismissButton = { TextButton(onClick = { showAutoEq = false }) { Text(t.close) } },
+                dismissButton = { TextButton(onClick = { showAutoEq = false }) { Text(t.close, color = pal.accent) } },
             )
         }
 
         if (showImportText) {
             AlertDialog(
                 onDismissRequest = { showImportText = false },
-                title = { Text("Impor AutoEq") },
+                containerColor = pal.dialog,
+                titleContentColor = pal.text,
+                textContentColor = pal.text,
+                title = { Text("Impor AutoEq", color = pal.accent) },
                 text = {
                     OutlinedTextField(
                         value = importText,
                         onValueChange = { importText = it },
-                        label = { Text("Tempel teks Filter ... Fc ... Gain ... Q") },
+                        label = { Text("Tempel teks Filter ... Fc ... Gain ... Q", color = pal.accent) },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp),
                     )
                 },
@@ -1188,16 +1277,19 @@ class MainActivity : ComponentActivity() {
                         if (preampStep != null) globalGainStep = preampStep
                         status = "Impor selesai ke editor. $skipped band dilewati " +
                             "(di luar batas atau lebih dari 5). Belum dikirim ke DAC."
-                    }) { Text("Impor") }
+                    }) { Text("Impor", color = pal.accent) }
                 },
-                dismissButton = { TextButton(onClick = { showImportText = false }) { Text(t.cancel) } },
+                dismissButton = { TextButton(onClick = { showImportText = false }) { Text(t.cancel, color = pal.accent) } },
             )
         }
 
         if (confirmReset) {
             AlertDialog(
                 onDismissRequest = { confirmReset = false },
-                title = { Text(t.resetFlat) },
+                containerColor = pal.dialog,
+                titleContentColor = pal.text,
+                textContentColor = pal.text,
+                title = { Text(t.resetFlat, color = pal.accent) },
                 text = {
                     Text(
                         "Seluruh band ditulis kembali ke 0 dB dan disimpan permanen ke chip DAC. " +
@@ -1210,16 +1302,19 @@ class MainActivity : ComponentActivity() {
                         showSettings = false
                         val flat = bands.map { it.copy(gainDb = 0.0, enabled = false) }
                         actionSend(DacSnapshot(eqOn, flat, globalGainStep, reservedBytes), "Reset PEQ")
-                    }) { Text(t.resetFlat) }
+                    }) { Text(t.resetFlat, color = pal.accent) }
                 },
-                dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(t.cancel) } },
+                dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(t.cancel, color = pal.accent) } },
             )
         }
 
         if (confirmRestore) {
             AlertDialog(
                 onDismissRequest = { confirmRestore = false },
-                title = { Text(t.restore) },
+                containerColor = pal.dialog,
+                titleContentColor = pal.text,
+                textContentColor = pal.text,
+                title = { Text(t.restore, color = pal.accent) },
                 text = {
                     Text(
                         "Pengaturan dari cadangan pembacaan pertama ditulis kembali ke chip DAC " +
@@ -1236,16 +1331,19 @@ class MainActivity : ComponentActivity() {
                         } else {
                             actionSend(snapshotFromJson(JSONObject(file.readText())), "Pengaturan awal")
                         }
-                    }) { Text(t.restore) }
+                    }) { Text(t.restore, color = pal.accent) }
                 },
-                dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text(t.cancel) } },
+                dismissButton = { TextButton(onClick = { confirmRestore = false }) { Text(t.cancel, color = pal.accent) } },
             )
         }
 
         if (showLog) {
             AlertDialog(
                 onDismissRequest = { showLog = false },
-                title = { Text(t.log) },
+                containerColor = pal.dialog,
+                titleContentColor = pal.text,
+                textContentColor = pal.text,
+                title = { Text(t.log, color = pal.accent) },
                 text = {
                     Text(
                         logLines.joinToString("\n").ifEmpty { "(log kosong)" },
@@ -1254,14 +1352,17 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
                     )
                 },
-                confirmButton = { TextButton(onClick = { showLog = false }) { Text(t.close) } },
+                confirmButton = { TextButton(onClick = { showLog = false }) { Text(t.close, color = pal.accent) } },
             )
         }
 
         if (showGuide) {
             AlertDialog(
                 onDismissRequest = { showGuide = false },
-                title = { Text(t.guide) },
+                containerColor = pal.dialog,
+                titleContentColor = pal.text,
+                textContentColor = pal.text,
+                title = { Text(t.guide, color = pal.accent) },
                 text = {
                     Text(
                         "1. Hubungkan JM12 ke ponsel (Android 9+, USB host/OTG).\n" +
@@ -1283,14 +1384,17 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                     )
                 },
-                confirmButton = { TextButton(onClick = { showGuide = false }) { Text(t.close) } },
+                confirmButton = { TextButton(onClick = { showGuide = false }) { Text(t.close, color = pal.accent) } },
             )
         }
 
         if (showAbout) {
             AlertDialog(
                 onDismissRequest = { showAbout = false },
-                title = { Text(t.about) },
+                containerColor = pal.dialog,
+                titleContentColor = pal.text,
+                textContentColor = pal.text,
+                title = { Text(t.about, color = pal.accent) },
                 text = {
                     Text(
                         "JM12 PEQ versi 0.2.2\n\n" +
@@ -1305,7 +1409,7 @@ class MainActivity : ComponentActivity() {
                             "Proyek ini tidak berafiliasi dengan JCally, FiiO, atau KTMicro.",
                     )
                 },
-                confirmButton = { TextButton(onClick = { showAbout = false }) { Text(t.close) } },
+                confirmButton = { TextButton(onClick = { showAbout = false }) { Text(t.close, color = pal.accent) } },
             )
         }
     }
@@ -1464,11 +1568,13 @@ class MainActivity : ComponentActivity() {
                         value = ln(band.freqHz.toDouble()).toFloat(),
                         range = ln(20.0).toFloat()..ln(20000.0).toFloat(),
                         pal = pal, color = color,
+                        scaleTop = "20k", scaleMid = "1k", scaleBottom = "20",
+                        midValue = ln(1000.0).toFloat(),
                     ) {
                         val hz = (exp(it.toDouble()) / 2).roundToInt().coerceIn(10, 10000) * 2
                         onChange(band.copy(freqHz = hz))
                     }
-                    NumberField("Hz", band.freqHz.toString(), pal) { hz ->
+                    NumberField("Hz", band.freqHz.toString(), pal, Modifier.width(62.dp)) { hz ->
                         val even = (hz.coerceIn(20.0, 20000.0) / 2).roundToInt() * 2
                         onChange(band.copy(freqHz = even.coerceIn(20, 20000)))
                     }
@@ -1479,13 +1585,16 @@ class MainActivity : ComponentActivity() {
                         value = band.gainDb.toFloat(),
                         range = (-gainLimit).toFloat()..gainLimit.toFloat(),
                         pal = pal, color = color,
+                        scaleTop = "+${gainLimit.toInt()}", scaleMid = "0",
+                        scaleBottom = "-${gainLimit.toInt()}",
+                        midValue = 0f, centerValue = 0f,
                     ) {
                         val g = (it * 10).roundToInt() / 10.0
                         // Menggeser gain berarti band dipakai; tanpa ini band mati
                         // (gain awal 0 dari DAC) terkirim tetap 0 dB.
                         onChange(band.copy(gainDb = g, enabled = band.enabled || g != 0.0))
                     }
-                    NumberField("Gain dB", fmt(band.gainDb), pal) { db ->
+                    NumberField("dB", fmt(band.gainDb), pal, Modifier.width(62.dp)) { db ->
                         val g = (db.coerceIn(-gainLimit, gainLimit) * 10).roundToInt() / 10.0
                         onChange(band.copy(gainDb = g, enabled = band.enabled || g != 0.0))
                     }
@@ -1495,11 +1604,15 @@ class MainActivity : ComponentActivity() {
                     VerticalSlider(
                         value = band.q.toFloat().coerceIn(qRange.start, qRange.endInclusive),
                         range = qRange, pal = pal, color = color,
+                        scaleTop = if (band.type == FilterType.PEAK) "10" else "1,0",
+                        scaleMid = if (band.type == FilterType.PEAK) "1" else "0,85",
+                        scaleBottom = if (band.type == FilterType.PEAK) "0,2" else "0,7",
+                        midValue = if (band.type == FilterType.PEAK) 1f else 0.85f,
                     ) {
                         val q = (it * 100).roundToInt() / 100.0
                         onChange(band.copy(q = q))
                     }
-                    NumberField("Q", "%.2f".format(band.q).replace('.', ','), pal) { q ->
+                    NumberField("Q", "%.2f".format(band.q).replace('.', ','), pal, Modifier.width(62.dp)) { q ->
                         val clamped = q.coerceIn(qRange.start.toDouble(), qRange.endInclusive.toDouble())
                         onChange(band.copy(q = (clamped * 100).roundToInt() / 100.0))
                     }
